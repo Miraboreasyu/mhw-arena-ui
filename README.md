@@ -117,7 +117,7 @@ const ArenaUiApi* GetArenaUi(void) {
 
 ### 4.3 `ArenaUiCustomEquip`（自定义任意装备）
 
-- 先 `memset(..., 0, sizeof(ArenaUiCustomEquip))` 并初始化 `structSize = sizeof(ArenaUiCustomEquip)`，**无装备槽位需填 `-1`**（`bowgunMods` 空位填 `0xFFFFFFFFU`，`customParts` 空位填 `0xFFU`，`mantleUpgraded` 填 `-1` 表示按当前存档进度自动判断、`0`/`1` 强制指定）。也可直接先调 `api->CaptureCurrentEquip(&ce)` 得到全量合法默认值后按需修改。
+- 推荐优先使用头文件内置的零样板初始化器 `ArenaUi_InitCustomEquip(&eq, wpType, wpId)`；若手动清零则先 `memset(..., 0, sizeof(ArenaUiCustomEquip))` 并置 `structSize = sizeof(ArenaUiCustomEquip)`，**无装备槽位需填 `-1`**（`bowgunMods` 空位填 `0xFFFFFFFFU`，`customParts` 空位填 `0xFFU`，`mantleUpgraded` 填 `-1` 表示按当前存档进度自动判断、`0`/`1` 强制指定）。也可直接先调 `api->CaptureCurrentEquip(&ce)` 得到全量合法默认值后按需修改。
 - 关键 `flags`（`ArenaUiCustomEquipFlags`）：
   - 默认：武器/防具/护石/猎虫按 **Equipment ID** 解析，装饰品按 **Item ID** 解析（或填 `0`/`-1` 表示空槽）。
   - `ARENA_UI_EQUIP_USE_ROW_INDICES`：改为直接传入对应 `.dat` 表**行号**（如已知 `am_dat`/`wp_dat` Row Index）。
@@ -153,7 +153,7 @@ const ArenaUiApi* GetArenaUi(void) {
 
 > 两个头文件均采用 **纯 C11 `enum`**（零 `#define` 宏污染）+ UTF-8 BOM 编码，兼容 C11/C++17、不依赖 `<windows.h>` 包含顺序、在 MSVC `/W4 /WX`（无论是否启用 `/utf-8`）下零警告编译通过；重名条目自动附加 `_<id>` 后缀以保证唯一性。
 
-示例（零魔法数字拼装自定义黑龙大剑 + 回复药/砥石/强击瓶）：
+示例（零魔法数字拼装黑龙大剑 + 煌黑龙头 + 回复药/秘药/砥石/转身衣装）：
 
 ```c
 #include "arena_ui_api.h"
@@ -167,11 +167,15 @@ void BuildNamedExample(ArenaUiCustomEquip* eq, ArenaUiCustomItems* ci) {
 
     ArenaUi_InitCustomItems(ci, ARENA_UI_ITEMS_NONE);
     ArenaUi_ItemsAddPouch(ci, ARENA_UI_ITEM_MEGA_POTION, 10U);
-    ArenaUi_ItemsAddAmmo(ci, ARENA_UI_COATING_POWER, 50U);
+    ArenaUi_ItemsAddPouch(ci, ARENA_UI_ITEM_MAX_POTION, 2U);
     ArenaUi_ItemsSetBarSlot(ci, 0U, ARENA_UI_ITEM_WHETSTONE);
     ArenaUi_ItemsSetBarSlot(ci, 1U, ARENA_UI_ITEM_MEGA_POTION);
+    ArenaUi_ItemsSetBarSlot(ci, 2U, ARENA_UI_ITEM_MAX_POTION);
+    ArenaUi_ItemsSetBarSlot(ci, 3U, ARENA_UI_BAR_TOKEN_MANTLE_1);
+    ArenaUi_ItemsSetRadialName(ci, 0U, "GS Combat");
     ArenaUi_ItemsSetRadialItem(ci, 0U, 0U, ARENA_UI_ITEM_MAX_POTION);
-    ArenaUi_ItemsSetRadialMantle(ci, 0U, 1U, ARENA_UI_MANTLE_TEMPORAL_MANTLE);
+    ArenaUi_ItemsSetRadialItem(ci, 0U, 1U, ARENA_UI_ITEM_MEGA_POTION);
+    ArenaUi_ItemsSetRadialMantle(ci, 0U, 2U, ARENA_UI_MANTLE_TEMPORAL_MANTLE);
 }
 ```
 
@@ -222,7 +226,7 @@ void OpenCustomAndSavedExample(void) {
         return;
     }
 
-    /* 替换道具袋前两格，并按相同顺序更新道具栏第 1~3 格 */
+    /* 清空并重写道具袋为回复药+回复药·大（清空弹药袋），并将道具栏前 3 格设为回复药·大 / 回复药 / 衣装 1 */
     it.flags = ARENA_UI_ITEMS_HAS_POUCH |
                ARENA_UI_ITEMS_HAS_ITEM_BAR |
                ARENA_UI_ITEMS_HAS_RADIAL |
@@ -240,7 +244,7 @@ void OpenCustomAndSavedExample(void) {
     it.itemBarOrder[2] = ARENA_UI_BAR_TOKEN_MANTLE_1;
     it.activePcWheel = 0U;
 
-    /* 2) 组装混合列表：第 0 项走玩家存档套装 #1，第 1 项走自定义装备+道具 */
+    /* 2) 组装混合列表：第 0 项走玩家存档装备套装 #1 + 道具套装 #1，第 1 项走自定义装备+道具 */
     memset(sets, 0, sizeof(sets));
     sets[0].structSize = (uint32_t)sizeof(ArenaUiSetDesc);
     sets[0].kind = kArenaUiSetPlayerLoadout;
@@ -273,56 +277,102 @@ void OpenCustomAndSavedExample(void) {
 
 ```c
 #include "arena_ui_api.h"
+#include "arena_ui_ids_core.h"
 
 void OpenSynthesizedHbgExample(const ArenaUiApi* api) {
     ArenaUiWeaponInfo weapons[320];
-    ArenaUiArmorInfo armors[640];
+    ArenaUiArmorInfo armors[400];
     ArenaUiItemInfo ammos[64];
+    ArenaUiRecipeInfo recipes[128];
     ArenaUiCustomEquip eq;
     ArenaUiCustomItems it;
     ArenaUiSetDesc setDesc;
     ArenaUiSessionDesc sess;
-    uint32_t wpCount, armCount, ammoCount, issues = 0U;
+    uint32_t wpCount, armCount, ammoCount, recipeCount;
+    uint32_t issues = 0U, blockReason = 0U, craftSlot = 0U;
     uint64_t sid = 0ULL;
 
-    if (!api || !api->IsReady()) {
+    if (!api || !api->IsReady() ||
+        !api->CanOpenNow(ARENA_UI_OPEN_DEFAULT_FLAGS, &blockReason)) {
         return;
     }
 
-    /* 1) 查询重弩（wpType = 12）与匹配当前角色性别的各部位防具 */
-    wpCount = api->QueryWeapons(12U, weapons, 320U);
+    /* 1) 查询重弩（ARENA_UI_WP_HBG = 12）与匹配当前角色性别的各部位防具 */
+    wpCount = api->QueryWeapons(ARENA_UI_WP_HBG, weapons, 320U);
     if (wpCount == 0U) {
         return;
     }
-    ArenaUi_InitCustomEquip(&eq, 12U, (int32_t)weapons[0].wpId);
-    for (uint32_t slot = 0U; slot < 5U; ++slot) {
-        armCount = api->QueryArmors(slot, ARENA_UI_ARMOR_FILTER_DEFAULT, armors, 640U);
+    ArenaUi_InitCustomEquip(&eq, ARENA_UI_WP_HBG, (int32_t)weapons[0].wpId);
+    for (uint32_t slot = ARENA_UI_SLOT_HEAD; slot <= ARENA_UI_SLOT_LEGS; ++slot) {
+        armCount = api->QueryArmors(slot, ARENA_UI_ARMOR_FILTER_DEFAULT, armors, 400U);
         if (armCount > 0U) {
             ArenaUi_EquipSetArmor(&eq, slot, (int32_t)armors[0].armorId, 10U);
         }
     }
-    ArenaUi_EquipSetMantle(&eq, 0U, 0, 1); /* toolId 0, 强制解锁改造槽 */
-    ArenaUi_EquipSetBowgunMod(&eq, 0U, 0U); /* Recoil Suppressor */
-    api->ValidateCustomEquip(&eq, &eq, ARENA_UI_VALIDATE_DEFAULT, &issues);
+    ArenaUi_EquipSetMantle(&eq, 0U, ARENA_UI_MANTLE_GHILLIE_MANTLE, 1); /* 强制解锁改造槽 */
+    ArenaUi_EquipSetBowgunMod(&eq, 0U, ARENA_UI_BGMOD_RECOIL_SUPPRESSOR);
+    if (!api->ValidateCustomEquip(&eq, &eq, ARENA_UI_VALIDATE_DEFAULT, &issues)) {
+        return;
+    }
 
-    /* 2) 从零构造合法道具袋、仅填充当前重弩可装填的弹药、道具栏与第 1 轮盘 */
+    /* 2) 从零构造合法道具袋：常用补给 + 当前重弩可装填弹药 + 对应弹药调和素材与轮盘 */
     ArenaUi_InitCustomItems(&it, ARENA_UI_ITEMS_NONE);
-    ArenaUi_ItemsAddPouch(&it, 2U, 10U); /* 回复药·大 */
+    ArenaUi_ItemsAddPouch(&it, ARENA_UI_ITEM_MEGA_POTION, 10U);
     ammoCount = api->QueryItems(ARENA_UI_ITEM_FILTER_BOWGUN_AMMO, ammos, 64U);
+    if (ammoCount > 64U) {
+        ammoCount = 64U;
+    }
     for (uint32_t i = 0U; i < ammoCount && it.ammoCount < 6U; ++i) {
         if (ammos[i].ammoTableIndex >= 0 &&
             ((weapons[0].bowgunAmmoMask >> (uint32_t)ammos[i].ammoTableIndex) & 1ULL) != 0ULL) {
-            ArenaUi_ItemsAddAmmo(&it, ammos[i].itemId, ammos[i].carryLimit);
-            ArenaUi_ItemsSetAmmoBarSlot(&it, it.ammoCount - 1U, ammos[i].itemId);
-            ArenaUi_ItemsSetRadialAmmo(&it, 0U, it.ammoCount - 1U, ammos[i].itemId);
+            if (ArenaUi_ItemsAddAmmo(&it, ammos[i].itemId, ammos[i].carryLimit)) {
+                uint32_t aIdx = it.ammoCount - 1U;
+                ArenaUi_ItemsSetAmmoBarSlot(&it, aIdx, ammos[i].itemId);
+                ArenaUi_ItemsSetRadialAmmo(&it, 0U, aIdx, ammos[i].itemId);
+            }
         }
     }
-    ArenaUi_ItemsSetBarSlot(&it, 0U, 2U);
+
+    recipeCount = api->QueryCraftRecipes(recipes, 128U);
+    if (recipeCount > 128U) {
+        recipeCount = 128U;
+    }
+    for (uint32_t r = 0U; r < recipeCount && craftSlot < 2U; ++r) {
+        bool matchesPickedAmmo = false;
+        for (uint32_t a = 0U; a < it.ammoCount; ++a) {
+            if (it.ammo[a].itemId == recipes[r].resultItemId) {
+                matchesPickedAmmo = true;
+                break;
+            }
+        }
+        if (!matchesPickedAmmo) {
+            continue;
+        }
+        ArenaUiItemInfo ing1 = { (uint32_t)sizeof(ArenaUiItemInfo) };
+        ArenaUiItemInfo ing2 = { (uint32_t)sizeof(ArenaUiItemInfo) };
+        if (!api->GetItemInfo(recipes[r].ingredient1ItemId, &ing1) || ing1.pouchType != 0U || ing1.carryLimit == 0U) {
+            continue;
+        }
+        if (recipes[r].ingredient2ItemId != 0U &&
+            (!api->GetItemInfo(recipes[r].ingredient2ItemId, &ing2) || ing2.pouchType != 0U || ing2.carryLimit == 0U)) {
+            continue;
+        }
+        ArenaUi_ItemsAddPouch(&it, ing1.itemId, ing1.carryLimit);
+        if (recipes[r].ingredient2ItemId != 0U) {
+            ArenaUi_ItemsAddPouch(&it, ing2.itemId, ing2.carryLimit);
+        }
+        ArenaUi_ItemsSetRadialCraft(&it, 1U, craftSlot++, recipes[r].recipeId, true);
+    }
+
+    ArenaUi_ItemsSetBarSlot(&it, 0U, ARENA_UI_ITEM_MEGA_POTION);
     ArenaUi_ItemsSetBarSlot(&it, 1U, ARENA_UI_BAR_TOKEN_MANTLE_1);
     ArenaUi_ItemsSetRadialName(&it, 0U, "HBG Quick");
-    ArenaUi_ItemsSetRadialItem(&it, 0U, 6U, 2U);
-    ArenaUi_ItemsSetRadialMantle(&it, 0U, 7U, 0U);
-    api->ValidateCustomItems(&it, &it, ARENA_UI_VALIDATE_SANITIZE, &issues);
+    ArenaUi_ItemsSetRadialName(&it, 1U, "HBG Craft");
+    ArenaUi_ItemsSetRadialItem(&it, 0U, 6U, ARENA_UI_ITEM_MEGA_POTION);
+    ArenaUi_ItemsSetRadialMantle(&it, 0U, 7U, ARENA_UI_MANTLE_GHILLIE_MANTLE);
+    if (!api->ValidateCustomItems(&it, &it, ARENA_UI_VALIDATE_SANITIZE, &issues)) {
+        return;
+    }
 
     /* 3) 打开斗技选装 UI（Scratch 模式） */
     ArenaUi_ZeroMem(&setDesc, sizeof(setDesc));
@@ -371,7 +421,7 @@ void OpenSynthesizedHbgExample(const ArenaUiApi* api) {
   set MHW_TEXT_BIN=<path-to-text_1523.bin>
   python tests\verify_prologues.py
   ```
-- **重新提取并生成 15.23 ID 头文件与 JSON 词典**（需要已解压的 `.dat`/GMD 区块或本机游戏 `chunk` 目录）：
+- **重新提取并生成 15.23 ID 头文件与 JSON 词典**（普通接入者直接选用已生成的 `include/` 与 `data/ids_1523.json` 即可；如需基于本机游戏 `chunk` 目录重跑生成器，需要 Python `cryptography` 以及支持 `ooz.dll` 解包的 `mhw_chunk.py` 模块）：
   ```bat
   python tools\generate_ids_1523.py --chunk-dir "<MHW-chunk-dir>"
   ```
