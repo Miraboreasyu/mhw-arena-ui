@@ -1,0 +1,22 @@
+# Build & release outputs
+build/
+dist/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.log
+*.zip
+*.exe
+*.dll
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# IDE / Editor artifacts
+.vs/
+*.user
+*.suo
+*.VC.db
