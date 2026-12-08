@@ -428,12 +428,30 @@ void OpenSynthesizedHbgExample(const ArenaUiApi* api) {
 
 ---
 
-## 9. 仓库目录与许可
+## 9. 技术原理与逆向参考文档（`docs/`）
+
+仓库内随附本项目的 MHW:I 15.23 逆向研究与实现文档，便于二次开发或排查底层机制：
+
+- **[docs/architecture.md](docs/architecture.md)**：`arena_ui.dll`（Build 8）最终落地架构、24 条 Hook 职责、`cUserData`/`cAcEquip` 内存偏移、任务内 `cpEmSightCheck` 崩溃根因与双层隔离、重置任务持久化、内存缓存目录引擎与离线 15.23 ID 字典提取说明。
+- **[docs/design-proposal.md](docs/design-proposal.md)**：独立调用 `uGUIArenaCounter` 的早期架构提案与 15.23 实证基石（`sMhGUI` Group 1 全场景常驻、3D 摄影棚零几何依赖、`0x101..0x105` 预览槽位隔离与双模换装设计）。
+- **[docs/arena-equip-reverse-engineering.md](docs/arena-equip-reverse-engineering.md)**：斗技大会启动管线、`rAcEquip`/`cAcEquip`/`cUserData`/`cEquipWork`/`cPlayerCreateInfo` 全量字段偏移、外观/染色/觉醒/轮盘注入与分页焦点门控逆向报告。
+- **[docs/equip-application-flow.md](docs/equip-application-flow.md)**：玩家与随从猫底层装备应用链路（`uPlayer::changeWeapon`、`cPlayerReloadManager::handleReload`、`cEquipWork` 与 `uGUIEquipBox::onPickEquipment`）。
+- **[docs/loadout-and-item-set-internals.md](docs/loadout-and-item-set-internals.md)**：装备登录组合（`FUN_141E032B0`）、道具登录组合（`FUN_14135D110`/`FUN_14135D210`、`save+0x37FF8` 显示顺序映射）与猫饭内存偏移速查。
+
+---
+
+## 10. 仓库目录与许可
 
 ```text
 ├── build.bat                         # MSVC 发布构建与部署脚本
 ├── LICENSE                           # MIT License
 ├── README.md
+├── docs/
+│   ├── architecture.md                   # arena_ui.dll Build 8 完整架构、24 Hook 与逆向原理
+│   ├── design-proposal.md                # 独立 uGUIArenaCounter 原地换装设计提案与可行性实证
+│   ├── arena-equip-reverse-engineering.md # rAcEquip/cUserData/cEquipWork 全量偏移与分页注入逆向
+│   ├── equip-application-flow.md         # 玩家/随从猫底层装备与武器切换链路
+│   └── loadout-and-item-set-internals.md # 装备/道具登录组合与猫饭内存偏移速查
 ├── include/
 │   ├── arena_ui_api.h                # 纯 C11 ABI v1 主头文件
 │   ├── arena_ui_ids_core.h           # 可选高频核心 ID 枚举（纯 C11）
