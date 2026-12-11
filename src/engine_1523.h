@@ -39,6 +39,8 @@ constexpr std::uintptr_t kRvaPKeybindA      = 0x51C53B0U; // radial/keybind mana
 constexpr std::uintptr_t kRvaPKeybindB      = 0x51C53F0U; // radial/keybind manager B
 constexpr std::uintptr_t kRvaDtiCrcPrepare  = 0x4F9EA0CU; // uGUIQuestPrepare DTI CRC
 constexpr std::uintptr_t kRvaStrMatIconUv   = 0x2F20240U; // "Material_icon_UV"
+constexpr std::uintptr_t kRvaStrSndBoxEquip = 0x2FA6CE0U; // "snd_box_equip"
+constexpr std::uintptr_t kRvaStrSndCancel   = 0x2FA8240U; // "snd_cancel_light_soft"
 
 // Hooked sites (all verified against text_1523.bin)
 constexpr std::uintptr_t kRvaHkAreaUpdate        = 0x0255E00U; // aArea::update
@@ -65,6 +67,17 @@ constexpr std::uintptr_t kRvaHkEnemyTargetFilter = 0x13438F0U; // FUN_1413438f0 
 constexpr std::uintptr_t kRvaHkGetMemberIndex    = 0x1B41760U; // sPlayer::getMemberIndex
 constexpr std::uintptr_t kRvaHkRestorePreQuestItems = 0x1B5B470U; // FUN_141b5b470 (sQuest restore pre-quest items/bar on reset)
 constexpr std::uintptr_t kRvaHkBackupPreQuestItems  = 0x1B6CE80U; // FUN_141b6ce80 (sQuest snapshot pre-quest items/bar on enterQuest)
+constexpr std::uintptr_t kRvaHkEquipBoxSetCategory  = 0x1DE1D20U; // FUN_141de1d20 (uGUIEquipBox category filter & equipped cursor locator)
+constexpr std::uintptr_t kRvaHkEquipBoxGetEqSlot    = 0x1DE1E64U; // call FUN_141354930 inside FUN_141de1d20 (guard >= 0x9C4 scratch slots)
+constexpr std::uintptr_t kRvaHkEquipBoxOnPick       = 0x1DDEF80U; // uGUIEquipBox::onPickEquipment (auto-exit scratch on mode=1 equip)
+constexpr std::uintptr_t kRvaHkEquipMySetApply      = 0x1E032B0U; // FUN_141e032b0 (uGUIEquipMySet apply loadout -> auto-exit scratch)
+constexpr std::uintptr_t kRvaHkEquipMySetRegister   = 0x1E044B0U; // FUN_141e044b0 (uGUIEquipMySet register loadout -> block scratch 0x9C4..)
+constexpr std::uintptr_t kRvaHkSaveEquipWeapon      = 0x1367FA0U; // FUN_141367fa0 (cUserData::equipWeapon fallback scratch exit)
+constexpr std::uintptr_t kRvaHkSaveEquipArmorCharm  = 0x1D6CD40U; // FUN_141d6cd40 (cUserData::equipArmorOrCharm fallback scratch exit)
+constexpr std::uintptr_t kRvaHkSaveEquipFullSet     = 0x16B66A0U; // FUN_1416b66a0 (cUserData::equipFullArmorSet deferred scratch exit)
+constexpr std::uintptr_t kRvaHkEquipBoxRefreshBadges= 0x1DEA2A0U; // FUN_141dea2a0 (uGUIEquipBox::refreshPageBadges scope for mode=1)
+constexpr std::uintptr_t kRvaHkEquipBoxBadgeIsEq    = 0x1DEA3A7U; // call FUN_14135c030 inside FUN_141dea2a0 (hide pre-scratch 'E' badge)
+constexpr std::uintptr_t kRvaHkEquipMySetRegPrompt  = 0x1DFCF60U; // FUN_141dfcf60 (uGUIEquipMySet overwrite confirm -> cancel in scratch)
 
 // Expected prologues / callsite bytes (verified in text_1523.bin)
 constexpr std::uint8_t kProlAreaUpdate[15] = {
@@ -139,6 +152,39 @@ constexpr std::uint8_t kProlRestorePreQuestItems[14] = {
 constexpr std::uint8_t kProlBackupPreQuestItems[15] = {
     0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18
 };
+constexpr std::uint8_t kProlEquipBoxSetCategory[18] = {
+    0x40, 0x53, 0x56, 0x41, 0x56, 0x48, 0x81, 0xEC, 0x90, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xF1, 0x44, 0x8B, 0xF2
+};
+constexpr std::uint8_t kCallEquipBoxGetEqSlot[5] = {
+    0xE8, 0xC7, 0x2A, 0x57, 0xFF
+};
+constexpr std::uint8_t kProlEquipBoxOnPick[15] = {
+    0x40, 0x55, 0x56, 0x41, 0x54, 0x41, 0x56, 0x48, 0x8D, 0xAC, 0x24, 0x78, 0xFF, 0xFF, 0xFF
+};
+constexpr std::uint8_t kProlEquipMySetApply[15] = {
+    0x88, 0x54, 0x24, 0x10, 0x48, 0x89, 0x4C, 0x24, 0x08, 0x53, 0x55, 0x56, 0x57, 0x41, 0x54
+};
+constexpr std::uint8_t kProlEquipMySetRegister[15] = {
+    0x88, 0x54, 0x24, 0x10, 0x48, 0x89, 0x4C, 0x24, 0x08, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54
+};
+constexpr std::uint8_t kProlSaveEquipWeapon[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20
+};
+constexpr std::uint8_t kProlSaveEquipArmorCharm[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18
+};
+constexpr std::uint8_t kProlSaveEquipFullSet[14] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x89, 0x54, 0x24, 0x10, 0x55, 0x56, 0x57, 0x41, 0x54
+};
+constexpr std::uint8_t kProlEquipBoxRefreshBadges[15] = {
+    0x40, 0x53, 0x41, 0x55, 0x48, 0x83, 0xEC, 0x38, 0x4C, 0x8B, 0x89, 0x50, 0x29, 0x00, 0x00
+};
+constexpr std::uint8_t kCallEquipBoxBadgeIsEq[5] = {
+    0xE8, 0x84, 0x1C, 0x57, 0xFF
+};
+constexpr std::uint8_t kProlEquipMySetRegPrompt[12] = {
+    0x48, 0x8B, 0xC4, 0x55, 0x56, 0x48, 0x8D, 0xA8, 0x28, 0xFD, 0xFF, 0xFF
+};
 
 // Native functions called directly
 constexpr std::uintptr_t kRvaFnArenaSelectSlot      = 0x1033000U;
@@ -198,6 +244,10 @@ constexpr std::uintptr_t kRvaFnGuiIsSkillInfoOpen   = 0x1ADFBD0U; // uint8(sMhGU
 constexpr std::uintptr_t kRvaFnGuiIsSideBarInput    = 0x1ADFE60U; // uint8(sMhGUI*), non-zero when sidebar +0x7640 captures input
 constexpr std::uintptr_t kRvaFnAddItemToPouch       = 0x18951E0U; // int32(u32 itemId, i32 cnt, i32 mode=0, u64 p4=0)
 constexpr std::uintptr_t kRvaFnRebuildArenaItemBar  = 0x1350D30U; // void(uintptr_t save)
+constexpr std::uintptr_t kRvaFnEquipBoxGetFromIdx   = 0x1DE56A0U; // cEquipWork*(void* box, u32 flatIdx)
+constexpr std::uintptr_t kRvaFnEquipBoxSetCurHeader = 0x1DEA9F0U; // void(uintptr_t box, uintptr_t equipWork)
+constexpr std::uintptr_t kRvaFnEquipBoxRefreshBadges= 0x1DEA2A0U; // void(uintptr_t box, uintptr_t equipWork, u8 fullRefresh)
+constexpr std::uintptr_t kRvaFnGuiRequestSound      = 0x1AE47E0U; // void(uintptr_t guiMgr, const char* snd, uintptr_t unit, u32 a4, u32 a5)
 
 // Read-only catalog native query functions
 constexpr std::uintptr_t kRvaFnGetWeaponName     = 0x197E4C0U; // const char*(u32 wpType, u32 wpId)

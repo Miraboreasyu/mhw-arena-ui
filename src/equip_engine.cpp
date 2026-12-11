@@ -2052,16 +2052,7 @@ bool CommitEquipmentLoadout(std::uintptr_t exeBase, std::uintptr_t save, std::ui
         if (Readable(save + kSaveOffLayeredIds, 24U) && Readable(save + kSaveOffLayeredBak, 24U)) {
             std::int32_t bakLayered[6] = {};
             std::memcpy(bakLayered, reinterpret_cast<const void*>(save + kSaveOffLayeredBak), sizeof(bakLayered));
-            bool anyValid = false;
-            for (int i = 0; i < 6; ++i) {
-                if (bakLayered[i] >= 0) {
-                    anyValid = true;
-                    break;
-                }
-            }
-            if (anyValid) {
-                WriteSaveLayeredIds(save, bakLayered);
-            }
+            WriteSaveLayeredIds(save, bakLayered);
             ClearLayeredBackupSlots(save);
         }
         LeaveCriticalSection(preCs);
@@ -2345,9 +2336,21 @@ bool ApplyScratchEquip(std::uintptr_t exeBase, std::uintptr_t save, std::uintptr
     }
 
     const bool enteringScratch = (Rd8(save + kSaveOffIsArenaEquip) == 0U);
+    const bool prevPouchReplaced  = (!enteringScratch && scratchBackup.valid) ? scratchBackup.pouchReplaced  : false;
+    const bool prevBarReplaced    = (!enteringScratch && scratchBackup.valid) ? scratchBackup.barReplaced    : false;
+    const bool prevRadialReplaced = (!enteringScratch && scratchBackup.valid) ? scratchBackup.radialReplaced : false;
     if (enteringScratch || !scratchBackup.valid) {
         CaptureSnapshot(exeBase, save, scratchBackup);
     }
+
+    const std::uint32_t customItemFlags = set.hasCustomItems ? set.customItems.flags : ARENA_UI_ITEMS_NONE;
+    const bool thisReplacesPouch  = !keepPouch || ((customItemFlags & ARENA_UI_ITEMS_HAS_POUCH) != 0U);
+    const bool thisReplacesBar    = !keepPouch || ((customItemFlags & (ARENA_UI_ITEMS_HAS_POUCH | ARENA_UI_ITEMS_HAS_ITEM_BAR | ARENA_UI_ITEMS_HAS_AMMO_BAR)) != 0U);
+    const bool thisReplacesRadial = (!keepPouch && set.meta.keepRadial) ||
+                                    ((customItemFlags & (ARENA_UI_ITEMS_HAS_RADIAL | ARENA_UI_ITEMS_HAS_ACTIVE_WHEELS)) != 0U);
+    scratchBackup.pouchReplaced  = prevPouchReplaced  || thisReplacesPouch;
+    scratchBackup.barReplaced    = prevBarReplaced    || thisReplacesBar;
+    scratchBackup.radialReplaced = prevRadialReplaced || thisReplacesRadial;
 
     auto* saveCs = reinterpret_cast<LPCRITICAL_SECTION>(save + kSaveOffCritSec);
     if (enteringScratch) {
@@ -2497,24 +2500,63 @@ void RestoreScratchSaveOverridesOnly(std::uintptr_t exeBase, std::uintptr_t save
     WriteSaveLayeredIds(save, scratchBackup.layeredIds);
     ClearLayeredBackupSlots(save);
     WriteSavePigments(save, scratchBackup.pigments);
-    WriteQuestRadialToSave(exeBase, save, scratchBackup.radialNames, scratchBackup.radialSlots,
-                           scratchBackup.radialWheelPad, scratchBackup.radialWheelPc);
+    if (scratchBackup.radialReplaced) {
+        WriteQuestRadialToSave(exeBase, save, scratchBackup.radialNames, scratchBackup.radialSlots,
+                               scratchBackup.radialWheelPad, scratchBackup.radialWheelPc);
+    }
     LeaveCriticalSection(saveCs);
 }
 
-bool RestoreScratchEquip(std::uintptr_t exeBase, std::uintptr_t save, std::uintptr_t mainPl,
-                         const PreArenaSnapshot& scratchBackup, bool hadOverrides) {
-    if (!save || Rd8(save + kSaveOffIsArenaEquip) == 0U) return false;
-    const auto restoreArena = reinterpret_cast<void(__fastcall*)(std::uintptr_t, std::uint8_t)>(
-        exeBase + kRvaHkRestoreArenaEquip);
-    // flag=1: clear save+0x2691A0, save+0x9DCC8, and restore item bar without calling sync FUN_142041700(mainPl, 1, true).
-    restoreArena(save, 1U);
-
+void SyncLivePouchToArenaBackupIfUnreplaced(std::uintptr_t save,
+                                            const PreArenaSnapshot& scratchBackup) {
+    if (!save || !scratchBackup.valid) return;
     auto* saveCs = reinterpret_cast<LPCRITICAL_SECTION>(save + kSaveOffCritSec);
     EnterCriticalSection(saveCs);
-    CopyPouchWorkRange(save + kSaveOffItemPouch, save + kSaveOffItemPouchBak, 24U);
-    CopyPouchWorkRange(save + kSaveOffAmmoPouch, save + kSaveOffAmmoPouchBak, 24U);
-    CopyPouchWorkRange(save + kSaveOffMaterialPouch, save + kSaveOffMaterialPouchBak, 24U);
+    if (!scratchBackup.pouchReplaced) {
+        // Keep-pouch scratch never modified the player's live pouches; sync live -> backup so
+        // native FUN_14134FEE0(save, 0) on stage exit preserves newly looted/restocked items.
+        CopyPouchWorkRange(save + kSaveOffItemPouchBak, save + kSaveOffItemPouch, 24U);
+        CopyPouchWorkRange(save + kSaveOffAmmoPouchBak, save + kSaveOffAmmoPouch, 24U);
+        CopyPouchWorkRange(save + kSaveOffMaterialPouchBak, save + kSaveOffMaterialPouch, 24U);
+    }
+    if (!scratchBackup.barReplaced && Readable(save + kSaveOffHasBarBackup, 1)) {
+        *reinterpret_cast<std::uint8_t*>(save + kSaveOffHasBarBackup) = 0U;
+        if (Readable(save + kSaveOffItemBarBak, 0x3340U)) {
+            std::memset(reinterpret_cast<void*>(save + kSaveOffItemBarBak), 0, 0x3340U);
+        }
+    }
+    LeaveCriticalSection(saveCs);
+}
+
+bool RestoreScratchSaveStateOnly(std::uintptr_t exeBase, std::uintptr_t save,
+                                 const PreArenaSnapshot& scratchBackup, bool hadOverrides) {
+    if (!save || Rd8(save + kSaveOffIsArenaEquip) == 0U) return false;
+
+    const bool restorePouch  = !scratchBackup.valid || scratchBackup.pouchReplaced;
+    const bool restoreBar    = !scratchBackup.valid || scratchBackup.barReplaced;
+    const bool restoreRadial = scratchBackup.valid && scratchBackup.radialReplaced;
+
+    auto* saveCs = reinterpret_cast<LPCRITICAL_SECTION>(save + kSaveOffCritSec);
+    if (!restoreBar && Readable(save + kSaveOffHasBarBackup, 1)) {
+        EnterCriticalSection(saveCs);
+        *reinterpret_cast<std::uint8_t*>(save + kSaveOffHasBarBackup) = 0U;
+        if (Readable(save + kSaveOffItemBarBak, 0x3340U)) {
+            std::memset(reinterpret_cast<void*>(save + kSaveOffItemBarBak), 0, 0x3340U);
+        }
+        LeaveCriticalSection(saveCs);
+    }
+
+    const auto restoreArena = reinterpret_cast<void(__fastcall*)(std::uintptr_t, std::uint8_t)>(
+        exeBase + kRvaHkRestoreArenaEquip);
+    // flag=1: clear save+0x2691A0, save+0x9DCC8, and (if 0x2691A1!=0) restore item bar without sync reload.
+    restoreArena(save, 1U);
+
+    EnterCriticalSection(saveCs);
+    if (restorePouch) {
+        CopyPouchWorkRange(save + kSaveOffItemPouch, save + kSaveOffItemPouchBak, 24U);
+        CopyPouchWorkRange(save + kSaveOffAmmoPouch, save + kSaveOffAmmoPouchBak, 24U);
+        CopyPouchWorkRange(save + kSaveOffMaterialPouch, save + kSaveOffMaterialPouchBak, 24U);
+    }
     ClearPouchWorkRange(save + kSaveOffItemPouchBak, 24U);
     ClearPouchWorkRange(save + kSaveOffAmmoPouchBak, 24U);
     ClearPouchWorkRange(save + kSaveOffMaterialPouchBak, 24U);
@@ -2522,8 +2564,10 @@ bool RestoreScratchEquip(std::uintptr_t exeBase, std::uintptr_t save, std::uintp
     if (hadOverrides && scratchBackup.valid) {
         WriteSaveLayeredIds(save, scratchBackup.layeredIds);
         WriteSavePigments(save, scratchBackup.pigments);
-        WriteQuestRadialToSave(exeBase, save, scratchBackup.radialNames, scratchBackup.radialSlots,
-                               scratchBackup.radialWheelPad, scratchBackup.radialWheelPc);
+        if (restoreRadial) {
+            WriteQuestRadialToSave(exeBase, save, scratchBackup.radialNames, scratchBackup.radialSlots,
+                                   scratchBackup.radialWheelPad, scratchBackup.radialWheelPc);
+        }
     } else if (Readable(save + kSaveOffLayeredIds, 24U) && Readable(save + kSaveOffLayeredBak, 24U)) {
         std::int32_t bakLayered[6] = {};
         std::memcpy(bakLayered, reinterpret_cast<const void*>(save + kSaveOffLayeredBak), sizeof(bakLayered));
@@ -2531,23 +2575,52 @@ bool RestoreScratchEquip(std::uintptr_t exeBase, std::uintptr_t save, std::uintp
     }
     ClearLayeredBackupSlots(save);
     LeaveCriticalSection(saveCs);
+    return true;
+}
 
-    if (mainPl) {
-        const auto ciCtor    = reinterpret_cast<void(__fastcall*)(void*)>(exeBase + kRvaFnCreateInfoCtor);
-        const auto fillCi    = reinterpret_cast<void(__fastcall*)(void*, std::uintptr_t)>(exeBase + kRvaFnFillCreateInfo);
-        const auto writeBack = reinterpret_cast<void(__fastcall*)(std::uintptr_t, void*)>(exeBase + kRvaFnWriteBackCreateInfo);
-        const auto reloadVis = reinterpret_cast<void(__fastcall*)(std::uintptr_t, std::uint32_t, std::uint8_t)>(
-            exeBase + kRvaFnReloadPlayerVisuals);
+void ReloadMainPlayerAfterScratchExit(std::uintptr_t exeBase, std::uintptr_t save,
+                                      std::uintptr_t mainPl, bool preserveMantleCd) {
+    if (!save || !mainPl) return;
+    const bool inQuest = IsInQuestField(exeBase);
+    std::int32_t prevActiveMantle = -1;
+    float savedMantleCds[20] = {};
+    bool hasSavedMantleCds = false;
+    SnapshotMantleCooldowns(exeBase, mainPl, inQuest, prevActiveMantle, savedMantleCds, hasSavedMantleCds);
 
-        alignas(16) std::uint8_t ciBuf[0x280] = {};
-        ciCtor(ciBuf);
-        fillCi(ciBuf, save);
-        writeBack(mainPl, ciBuf);
-        reloadVis(mainPl, 1U, 0U);
-        RebuildPlayerSkillsAndStatus(exeBase, mainPl);
+    if (inQuest) {
+        const auto saveGetMantle = reinterpret_cast<std::int32_t(__fastcall*)(std::uintptr_t, std::int32_t)>(
+            exeBase + kRvaFnSaveGetMantle);
+        const std::int32_t newM0 = saveGetMantle(save, 0);
+        const std::int32_t newM1 = saveGetMantle(save, 1);
+        RemoveIncompatibleActiveMantle(exeBase, mainPl, prevActiveMantle, newM0, newM1);
     }
-    Logf("[SCRATCH] Restored original gear (inQuest=%d hadOverrides=%d)",
-         IsInQuestField(exeBase) ? 1 : 0, hadOverrides ? 1 : 0);
+
+    const auto ciCtor    = reinterpret_cast<void(__fastcall*)(void*)>(exeBase + kRvaFnCreateInfoCtor);
+    const auto fillCi    = reinterpret_cast<void(__fastcall*)(void*, std::uintptr_t)>(exeBase + kRvaFnFillCreateInfo);
+    const auto writeBack = reinterpret_cast<void(__fastcall*)(std::uintptr_t, void*)>(exeBase + kRvaFnWriteBackCreateInfo);
+    const auto reloadVis = reinterpret_cast<void(__fastcall*)(std::uintptr_t, std::uint32_t, std::uint8_t)>(
+        exeBase + kRvaFnReloadPlayerVisuals);
+
+    alignas(16) std::uint8_t ciBuf[0x280] = {};
+    ciCtor(ciBuf);
+    fillCi(ciBuf, save);
+    writeBack(mainPl, ciBuf);
+    reloadVis(mainPl, 1U, 0U);
+    RebuildPlayerSkillsAndStatus(exeBase, mainPl);
+    if (preserveMantleCd) {
+        RestoreMantleCooldowns(mainPl, savedMantleCds, hasSavedMantleCds);
+    }
+}
+
+bool RestoreScratchEquip(std::uintptr_t exeBase, std::uintptr_t save, std::uintptr_t mainPl,
+                         const PreArenaSnapshot& scratchBackup, bool hadOverrides) {
+    if (!RestoreScratchSaveStateOnly(exeBase, save, scratchBackup, hadOverrides)) {
+        return false;
+    }
+    ReloadMainPlayerAfterScratchExit(exeBase, save, mainPl, true);
+    Logf("[SCRATCH] Restored original gear (inQuest=%d hadOverrides=%d pouchReplaced=%d)",
+         IsInQuestField(exeBase) ? 1 : 0, hadOverrides ? 1 : 0,
+         scratchBackup.pouchReplaced ? 1 : 0);
     return true;
 }
 

@@ -189,7 +189,7 @@ int main(void) {
         return 1;
     }
 
-    _Static_assert(ARENA_UI_RUNTIME_BUILD == 8U, "ARENA_UI_RUNTIME_BUILD must be 8");
+    _Static_assert(ARENA_UI_RUNTIME_BUILD == 10U, "ARENA_UI_RUNTIME_BUILD must be 10");
     _Static_assert(ARENA_UI_MAX_ITEM_LOADOUTS == 80U, "ARENA_UI_MAX_ITEM_LOADOUTS must be 80");
     _Static_assert(ARENA_UI_MAX_POUCH_ITEMS == 24U, "ARENA_UI_MAX_POUCH_ITEMS must be 24");
     _Static_assert(ARENA_UI_MAX_POUCH_AMMO == 16U, "ARENA_UI_MAX_POUCH_AMMO must be 16");

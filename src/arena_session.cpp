@@ -66,7 +66,7 @@ std::atomic<bool>          g_cachedIsField{false};
 std::atomic<bool>          g_cachedScratchActive{false};
 std::uint64_t              g_lastStatusRefreshTick = 0ULL;
 
-// 24 Hook descriptors
+// 35 Hook descriptors
 InlineHook g_hkAreaUpdate;
 InlineHook g_hkArenaOnOpen;
 InlineHook g_hkOnOpenHasActiveQ;
@@ -91,6 +91,17 @@ InlineHook g_hkEnemyTargetFilter;
 InlineHook g_hkGetMemberIndex;
 InlineHook g_hkRestorePreQuestItems;
 InlineHook g_hkBackupPreQuestItems;
+InlineHook g_hkEquipBoxSetCategory;
+InlineHook g_hkEquipBoxGetEqSlot;
+InlineHook g_hkEquipBoxOnPick;
+InlineHook g_hkEquipMySetApply;
+InlineHook g_hkEquipMySetRegister;
+InlineHook g_hkSaveEquipWeapon;
+InlineHook g_hkSaveEquipArmorCharm;
+InlineHook g_hkSaveEquipFullSet;
+InlineHook g_hkEquipBoxRefreshBadges;
+InlineHook g_hkEquipBoxBadgeIsEq;
+InlineHook g_hkEquipMySetRegPrompt;
 
 // Original function pointers
 using FnVoidPtr_t        = void(__fastcall*)(void*);
@@ -107,6 +118,16 @@ using FnIsReady_t           = std::uint8_t(__fastcall*)(void*, std::int64_t);
 using FnRestoreArena_t      = void(__fastcall*)(void*, std::uint8_t);
 using FnEnemyTargetFilter_t = std::uint8_t(__fastcall*)(void*, void*);
 using FnGetMemberIndex_t    = std::int32_t(__fastcall*)(void*, std::int64_t, std::uint32_t);
+using FnEquipBoxSetCat_t    = void(__fastcall*)(void*, std::uint32_t);
+using FnGetEquippedSlot_t   = std::uint32_t(__fastcall*)(void*, std::uint32_t);
+using FnEquipBoxOnPick_t    = void(__fastcall*)(void*, std::int32_t, std::uint64_t);
+using FnEquipMySetFlag_t    = void(__fastcall*)(void*, std::uint8_t);
+using FnSaveEquipWeapon_t   = void(__fastcall*)(void*, std::uint32_t);
+using FnSaveEquipArmor_t    = void(__fastcall*)(void*, std::int32_t, std::uint32_t);
+using FnSaveEquipFullSet_t  = void(__fastcall*)(void*, std::uint32_t);
+using FnEquipBoxBadges_t    = void(__fastcall*)(void*, void*, std::uint8_t);
+using FnIsSlotEquipped_t    = std::uint8_t(__fastcall*)(void*, std::int32_t);
+using FnEquipMySetPrompt_t  = void(__fastcall*)(void*, std::uint64_t, std::int32_t);
 
 FnVoidPtr_t        g_origAreaUpdate        = nullptr;
 FnVoidPtr_t        g_origArenaOnOpen       = nullptr;
@@ -126,12 +147,23 @@ FnAllocSlot_t      g_origAllocPreviewSlot  = nullptr;
 FnSpawnPreview_t   g_origSpawnPreview      = nullptr;
 FnGetExistPl_t     g_origGetExistingPlayer = nullptr;
 FnFreeSlot_t       g_origFreePreviewSlot   = nullptr;
-FnIsReady_t           g_origIsPreviewReady    = nullptr;
-FnRestoreArena_t      g_origRestoreArenaEquip = nullptr;
-FnEnemyTargetFilter_t g_origEnemyTargetFilter    = nullptr;
-FnGetMemberIndex_t    g_origGetMemberIndex       = nullptr;
-FnVoidPtr_t           g_origRestorePreQuestItems = nullptr;
-FnVoidPtr_t           g_origBackupPreQuestItems  = nullptr;
+FnIsReady_t           g_origIsPreviewReady         = nullptr;
+FnRestoreArena_t      g_origRestoreArenaEquip      = nullptr;
+FnEnemyTargetFilter_t g_origEnemyTargetFilter      = nullptr;
+FnGetMemberIndex_t    g_origGetMemberIndex         = nullptr;
+FnVoidPtr_t           g_origRestorePreQuestItems   = nullptr;
+FnVoidPtr_t           g_origBackupPreQuestItems    = nullptr;
+FnEquipBoxSetCat_t    g_origEquipBoxSetCategory    = nullptr;
+FnGetEquippedSlot_t   g_origEquipBoxGetEqSlot      = nullptr;
+FnEquipBoxOnPick_t    g_origEquipBoxOnPick         = nullptr;
+FnEquipMySetFlag_t    g_origEquipMySetApply        = nullptr;
+FnEquipMySetFlag_t    g_origEquipMySetRegister     = nullptr;
+FnSaveEquipWeapon_t   g_origSaveEquipWeapon        = nullptr;
+FnSaveEquipArmor_t    g_origSaveEquipArmorCharm    = nullptr;
+FnSaveEquipFullSet_t  g_origSaveEquipFullSet       = nullptr;
+FnEquipBoxBadges_t    g_origEquipBoxRefreshBadges  = nullptr;
+FnIsSlotEquipped_t    g_origEquipBoxBadgeIsEq      = nullptr;
+FnEquipMySetPrompt_t  g_origEquipMySetRegPrompt    = nullptr;
 
 // Thread-safe queue / result store
 std::mutex                                         g_reqMu;
@@ -192,6 +224,8 @@ alignas(16) std::uint8_t g_previewTransform[40] = {};
 // Thread-local scope guards
 thread_local bool  t_inStandaloneOnOpen = false;
 thread_local bool  t_inArenaSlotScope = false;
+thread_local bool  t_inNativeScratchExit = false;
+thread_local bool  t_inEquipBoxMode1Badges = false;
 
 bool IsArenaCodeAddr(void* retAddr) {
     const std::uintptr_t p = reinterpret_cast<std::uintptr_t>(retAddr);
@@ -655,17 +689,28 @@ void FinalizeSessionMainThread() {
         bool ok = false;
         if (effectiveMode == kArenaUiApplyCommitLoadout) {
             if (chosen.kind == kArenaUiSetPlayerLoadout && chosen.loadoutSlot >= 1U) {
+                if (save && Readable(save + kSaveOffIsArenaEquip, 1) && Rd8(save + kSaveOffIsArenaEquip) != 0U) {
+                    g_inManualRestore = true;
+                    RestoreScratchSaveStateOnly(g_base, save, g_scratchBackup, g_hasScratchOverrides);
+                    g_inManualRestore = false;
+                    g_hasScratchOverrides = false;
+                    g_persistScratchAcrossStage = false;
+                    g_scratchBackup = PreArenaSnapshot{};
+                }
                 ok = CommitEquipmentLoadout(g_base, save, mainPl, chosen.loadoutSlot,
                                             chosen.itemLoadoutSlot, applyLayered, preserveCd);
                 if (ok && chosen.hasCustomItems && chosen.customItems.flags != ARENA_UI_ITEMS_NONE) {
                     ApplyCustomItemsToSave(g_base, save, chosen.customItems, false);
                 }
-                if (ok) {
+            } else if (chosen.kind == kArenaUiSetPlayerCurrent) {
+                if (save && Readable(save + kSaveOffIsArenaEquip, 1) && Rd8(save + kSaveOffIsArenaEquip) != 0U) {
+                    g_inManualRestore = true;
+                    RestoreScratchEquip(g_base, save, mainPl, g_scratchBackup, g_hasScratchOverrides);
+                    g_inManualRestore = false;
                     g_hasScratchOverrides = false;
                     g_persistScratchAcrossStage = false;
-                    g_scratchBackup.valid = false;
+                    g_scratchBackup = PreArenaSnapshot{};
                 }
-            } else if (chosen.kind == kArenaUiSetPlayerCurrent) {
                 if (chosen.itemLoadoutSlot > 0U) {
                     ok = CommitItemLoadout(g_base, save, chosen.itemLoadoutSlot);
                 } else {
@@ -1335,6 +1380,10 @@ void __fastcall Detour_RestoreArenaEquip(void* save, std::uint8_t flag) {
     const std::uintptr_t saveAddr = reinterpret_cast<std::uintptr_t>(save);
     const bool wasScratch = saveAddr && Readable(saveAddr + kSaveOffIsArenaEquip, 1) &&
                             (Rd8(saveAddr + kSaveOffIsArenaEquip) != 0U);
+    if (!g_sessionActive.load(std::memory_order_acquire) && !g_inManualRestore &&
+        flag == 0U && wasScratch && g_scratchBackup.valid) {
+        SyncLivePouchToArenaBackupIfUnreplaced(saveAddr, g_scratchBackup);
+    }
     g_origRestoreArenaEquip(save, flag);
 
     // 3. On native stage-exit / quest-reset restore (flag == 0), restore layered/pigments/radial too.
@@ -1348,7 +1397,7 @@ void __fastcall Detour_RestoreArenaEquip(void* save, std::uint8_t flag) {
              _ReturnAddress(), g_hasScratchOverrides ? 1 : 0);
         g_hasScratchOverrides = false;
         g_persistScratchAcrossStage = false;
-        g_scratchBackup.valid = false;
+        g_scratchBackup = PreArenaSnapshot{};
         RefreshCachedStatusMainThread();
     }
 }
@@ -1407,6 +1456,328 @@ void __fastcall Detour_BackupPreQuestItems(void* questMgr) {
     g_pendingQuestResetItemSlot = 0U;
     g_pendingQuestResetHasCustomItems = false;
     g_origBackupPreQuestItems(questMgr);
+}
+
+void PlayGuiSound(std::uintptr_t guiUnit, std::uintptr_t sndStrRva) {
+    const std::uintptr_t guiMgr = RdPtr(g_base + kRvaPMhGUI);
+    if (!guiMgr || !guiUnit || !sndStrRva) return;
+    const auto reqSnd = reinterpret_cast<void(__fastcall*)(
+        std::uintptr_t, const char*, std::uintptr_t, std::uint32_t, std::uint32_t)>(
+        g_base + kRvaFnGuiRequestSound);
+    reqSnd(guiMgr, reinterpret_cast<const char*>(g_base + sndStrRva), guiUnit, 0xFFFFFFFFu, 0U);
+}
+
+bool ExitScratchSaveOnlyMainThread(std::uintptr_t save, const char* reason) {
+    if (t_inNativeScratchExit || g_inManualRestore || g_applyingFinalSwap ||
+        g_sessionActive.load(std::memory_order_acquire)) {
+        return false;
+    }
+    if (!save || !Readable(save + kSaveOffIsArenaEquip, 1) ||
+        Rd8(save + kSaveOffIsArenaEquip) == 0U) {
+        return false;
+    }
+    t_inNativeScratchExit = true;
+    g_inManualRestore = true;
+    const bool restored = RestoreScratchSaveStateOnly(g_base, save, g_scratchBackup, g_hasScratchOverrides);
+    g_inManualRestore = false;
+    t_inNativeScratchExit = false;
+
+    if (restored) {
+        g_hasScratchOverrides = false;
+        g_persistScratchAcrossStage = false;
+        g_scratchBackup = PreArenaSnapshot{};
+        const std::uint64_t now = GetTickCount64();
+        g_skillRefreshTicks.push_back(now + 200ULL);
+        g_skillRefreshTicks.push_back(now + 600ULL);
+        RefreshCachedStatusMainThread();
+        Logf("[SCRATCH] Auto-exited scratch save state before native equip (%s)", reason ? reason : "?");
+    }
+    return restored;
+}
+
+bool ExitScratchForNativeEquipMainThread(std::uintptr_t save, const char* reason) {
+    if (!ExitScratchSaveOnlyMainThread(save, reason)) {
+        return false;
+    }
+    t_inNativeScratchExit = true;
+    ReloadMainPlayerAfterScratchExit(g_base, save, GetMainPlayer(g_base), true);
+    t_inNativeScratchExit = false;
+    return true;
+}
+
+std::uint32_t __fastcall Detour_EquipBoxGetEquippedSlot(void* save, std::uint32_t category) {
+    DetourActiveGuard guard;
+    const std::uint32_t slot = g_origEquipBoxGetEqSlot(save, category);
+    // Arena scratch slots (0x9C4..0x9CD = 2500..2509) are outside the real 0..2499 equipment box
+    // and never appear in uGUIEquipBox::mWeapons. Returning >= 0x9C4 causes FUN_141de1d20's inlined
+    // getEquipFromIndex loop to walk past mWeaponCount and dereference [NULL + 8] at 0x141DE1ED4.
+    if (slot != 0xFFFFFFFFu && slot >= kEquipBoxCount) {
+        return 0xFFFFFFFFu;
+    }
+    return slot;
+}
+
+void __fastcall Detour_EquipBoxSetCategory(void* equipBox, std::uint32_t category) {
+    DetourActiveGuard guard;
+    g_origEquipBoxSetCategory(equipBox, category);
+
+    // Populate the top "Currently Equipped" banner with the active Scratch piece (including unowned
+    // Scratch Mantles in categories 7..8) instead of "Nothing Equipped", while keeping cursor at 0.
+    const std::uintptr_t box = reinterpret_cast<std::uintptr_t>(equipBox);
+    if (!box || category >= 9U || g_sessionActive.load(std::memory_order_acquire)) return;
+
+    const std::uintptr_t save = GetActiveSave(g_base);
+    if (!save || !Readable(save + kSaveOffIsArenaEquip, 1) || Rd8(save + kSaveOffIsArenaEquip) == 0U) {
+        return;
+    }
+    if (!Readable(box + 0x2298U, 4) || !Readable(box + 0x28F0U, 0xA8U) ||
+        (Rd32(box + 0x2298U) & 0x80000011u) == 0U || Rd32(box + 0x28F4U) != 0U) {
+        return;
+    }
+    const std::uintptr_t scratchWork =
+        save + kSaveOffArenaWeapon + static_cast<std::uintptr_t>(category) * kEquipWorkStride;
+    if (!Readable(scratchWork, kEquipWorkStride)) return;
+    const std::uint32_t eqType = Rd32(scratchWork + kEquipOffEquipType);
+    const std::uint32_t eqId   = Rd32(scratchWork + kEquipOffId);
+    const bool validPiece = (category < 7U)
+        ? (eqType != 0xFFFFFFFFu)
+        : (eqType == 3U && eqId != 0xFFFFFFFFu);
+    if (validPiece) {
+        const auto setCurHeader = reinterpret_cast<void(__fastcall*)(std::uintptr_t, std::uintptr_t)>(
+            g_base + kRvaFnEquipBoxSetCurHeader);
+        setCurHeader(box, scratchWork);
+    }
+}
+
+void __fastcall Detour_EquipBoxRefreshBadges(void* equipBox, void* equipWork, std::uint8_t fullRefresh) {
+    DetourActiveGuard guard;
+    const std::uintptr_t box = reinterpret_cast<std::uintptr_t>(equipBox);
+    const bool prevScope = t_inEquipBoxMode1Badges;
+    t_inEquipBoxMode1Badges = box && !g_sessionActive.load(std::memory_order_acquire) &&
+                              Readable(box + 0x28F0U, 8) &&
+                              (Rd32(box + 0x28F0U) == 1U) && (Rd32(box + 0x28F4U) == 0U);
+    g_origEquipBoxRefreshBadges(equipBox, equipWork, fullRefresh);
+    t_inEquipBoxMode1Badges = prevScope;
+}
+
+std::uint8_t __fastcall Detour_EquipBoxBadgeIsEquipped(void* save, std::int32_t boxIdx) {
+    DetourActiveGuard guard;
+    if (t_inEquipBoxMode1Badges && boxIdx >= 0 && static_cast<std::uint32_t>(boxIdx) < kEquipBoxCount) {
+        const std::uintptr_t saveAddr = reinterpret_cast<std::uintptr_t>(save);
+        if (saveAddr && Readable(saveAddr + kSaveOffIsArenaEquip, 1) &&
+            Rd8(saveAddr + kSaveOffIsArenaEquip) != 0U) {
+            return 0U;
+        }
+    }
+    return g_origEquipBoxBadgeIsEq(save, boxIdx);
+}
+
+void __fastcall Detour_EquipBoxOnPick(void* equipBox, std::int32_t gridSlot, std::uint64_t param3) {
+    DetourActiveGuard guard;
+    const std::uintptr_t box = reinterpret_cast<std::uintptr_t>(equipBox);
+    bool exitedScratch = false;
+
+    if (box && gridSlot >= 0 && !g_sessionActive.load(std::memory_order_acquire) &&
+        Readable(box + 0x28F0U, 0xA8U) && Rd32(box + 0x28F0U) == 1U) {
+        const std::uintptr_t save = GetActiveSave(g_base);
+        if (save && Readable(save + kSaveOffIsArenaEquip, 1) && Rd8(save + kSaveOffIsArenaEquip) != 0U) {
+            const std::uintptr_t pageCtrl = RdPtr(box + 0x2968U);
+            const std::uintptr_t gridCtrl = RdPtr(box + 0x2950U);
+            std::uintptr_t eq = 0U;
+            if (pageCtrl && gridCtrl &&
+                Readable(pageCtrl + 0x240U, 4) && Readable(gridCtrl + 0x1D8U, 4)) {
+                const std::int32_t pageIdx  = static_cast<std::int32_t>(Rd32(pageCtrl + 0x240U));
+                const std::int32_t pageSize = static_cast<std::int32_t>(Rd32(gridCtrl + 0x1D8U));
+                if (pageIdx >= 0 && pageSize > 0 && gridSlot < pageSize) {
+                    const std::uint64_t flatIdx64 =
+                        static_cast<std::uint64_t>(pageIdx) * static_cast<std::uint64_t>(pageSize) +
+                        static_cast<std::uint64_t>(gridSlot);
+                    if (flatIdx64 < kEquipBoxCount) {
+                        const auto getEq = reinterpret_cast<std::uintptr_t(__fastcall*)(void*, std::uint32_t)>(
+                            g_base + kRvaFnEquipBoxGetFromIdx);
+                        eq = getEq(equipBox, static_cast<std::uint32_t>(flatIdx64));
+                    }
+                }
+            }
+
+            if (eq && Readable(eq, kEquipWorkStride)) {
+                const std::uint32_t eqType   = Rd32(eq + kEquipOffEquipType);
+                const std::uint32_t eqKind   = Rd32(eq + kEquipOffKind);
+                const std::uint32_t category = Rd32(box + 0x2990U);
+                const bool canEquip =
+                    (eqType == 1U) ||
+                    (eqType == 0U && eqKind < 5U) ||
+                    (eqType == 2U) ||
+                    (eqType == 3U && (category == 7U || category == 8U)) ||
+                    (eqType == 4U);
+
+                if (canEquip) {
+                    bool isPickedFullArmorSet = false;
+                    bool alreadyInPreScratchSlot = false;
+                    if (eqType == 0U || eqType == 2U) {
+                        const std::uint32_t slotIdx  = (eqType == 2U) ? 6U : (eqKind + 1U);
+                        const std::uint32_t eqBoxIdx = Rd32(eq + kEquipOffIndex);
+                        if (slotIdx <= 6U && Readable(save + kSaveOffCurEquipSlots, 7U * 4U) &&
+                            Rd32(save + kSaveOffCurEquipSlots + slotIdx * 4U) == eqBoxIdx) {
+                            alreadyInPreScratchSlot = true;
+                        }
+                        if (eqType == 0U) {
+                            const auto getArmorDat =
+                                reinterpret_cast<std::uintptr_t(__fastcall*)(std::uint32_t, std::uint32_t)>(
+                                    g_base + kRvaFnGetArmorBySlotId);
+                            const std::uintptr_t amDat = getArmorDat(eqKind, Rd32(eq + kEquipOffId));
+                            if (amDat && Readable(amDat + 0x13U, 1) && Rd8(amDat + 0x13U) == 1U) {
+                                isPickedFullArmorSet = true;
+                            }
+                        }
+                    }
+
+                    // If picking a Full Armor Set not worn pre-Scratch, vanilla always shows a Yes/No
+                    // confirmation dialog first; defer Scratch exit to Detour_SaveEquipFullSet so
+                    // clicking "No" preserves the active Scratch build untouched.
+                    if (!(isPickedFullArmorSet && !alreadyInPreScratchSlot)) {
+                        exitedScratch = ExitScratchForNativeEquipMainThread(save, "uGUIEquipBox::onPickEquipment");
+                        if (exitedScratch) {
+                            if (eqType == 0U || eqType == 2U) {
+                                const std::uint32_t slotIdx = (eqType == 2U) ? 6U : (eqKind + 1U);
+                                if (alreadyInPreScratchSlot && slotIdx <= 6U) {
+                                    if (isPickedFullArmorSet) {
+                                        const auto setCurHeader =
+                                            reinterpret_cast<void(__fastcall*)(std::uintptr_t, std::uintptr_t)>(
+                                                g_base + kRvaFnEquipBoxSetCurHeader);
+                                        setCurHeader(box, eq);
+                                        Detour_EquipBoxRefreshBadges(equipBox, reinterpret_cast<void*>(eq), 1U);
+                                        PlayGuiSound(box, kRvaStrSndBoxEquip);
+                                        return;
+                                    }
+                                    auto* saveCs = reinterpret_cast<LPCRITICAL_SECTION>(save + kSaveOffCritSec);
+                                    EnterCriticalSection(saveCs);
+                                    *reinterpret_cast<std::int32_t*>(save + kSaveOffCurEquipSlots + slotIdx * 4U) = -1;
+                                    LeaveCriticalSection(saveCs);
+                                }
+                            } else if (eqType == 3U && (category == 7U || category == 8U)) {
+                                const std::int32_t mSlot  = static_cast<std::int32_t>(category - 7U);
+                                const std::int32_t toolId = static_cast<std::int32_t>(Rd32(eq + kEquipOffId));
+                                const auto saveGetMantle =
+                                    reinterpret_cast<std::int32_t(__fastcall*)(std::uintptr_t, std::int32_t)>(
+                                        g_base + kRvaFnSaveGetMantle);
+                                const auto saveSetMantle =
+                                    reinterpret_cast<void(__fastcall*)(std::uintptr_t, std::int32_t, std::int32_t)>(
+                                        g_base + kRvaFnSaveSetMantle);
+                                if (saveGetMantle(save, mSlot) == toolId) {
+                                    saveSetMantle(save, mSlot, -1);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    g_origEquipBoxOnPick(equipBox, gridSlot, param3);
+
+    if (exitedScratch) {
+        if (const std::uintptr_t mainPl = GetMainPlayer(g_base)) {
+            RebuildPlayerSkillsAndStatus(g_base, mainPl);
+        }
+    }
+}
+
+void __fastcall Detour_EquipMySetApply(void* mySetUi, std::uint8_t applyLayered) {
+    DetourActiveGuard guard;
+    const std::uintptr_t save = GetActiveSave(g_base);
+    bool exitedScratch = false;
+    if (!g_sessionActive.load(std::memory_order_acquire) && save) {
+        exitedScratch = ExitScratchSaveOnlyMainThread(save, "uGUIEquipMySet::applyLoadout");
+    }
+    g_origEquipMySetApply(mySetUi, applyLayered);
+    if (exitedScratch) {
+        t_inNativeScratchExit = true;
+        ReloadMainPlayerAfterScratchExit(g_base, save, GetMainPlayer(g_base), true);
+        t_inNativeScratchExit = false;
+    }
+}
+
+bool HasActiveOrCachedScratchLoadoutSlots(std::uintptr_t mySetUi) {
+    const std::uintptr_t save = GetActiveSave(g_base);
+    if (save && Readable(save + kSaveOffIsArenaEquip, 1) && Rd8(save + kSaveOffIsArenaEquip) != 0U) {
+        return true;
+    }
+    if (mySetUi && Readable(mySetUi + 0x28F4U, 7U * 4U)) {
+        for (std::uint32_t i = 0U; i < 7U; ++i) {
+            const std::uint32_t idx = Rd32(mySetUi + 0x28F4U + i * 4U);
+            if (idx != 0xFFFFFFFFu && idx >= kEquipBoxCount) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void __fastcall Detour_EquipMySetRegPrompt(void* ctxPtr, std::uint64_t param2, std::int32_t action) {
+    DetourActiveGuard guard;
+    if (action == 0 && ctxPtr && Readable(reinterpret_cast<std::uintptr_t>(ctxPtr), 8)) {
+        const std::uintptr_t mySetUi = RdPtr(reinterpret_cast<std::uintptr_t>(ctxPtr));
+        if (HasActiveOrCachedScratchLoadoutSlots(mySetUi)) {
+            Logf("[SCRATCH] Cancelled Equipment Loadout registration prompt while temporary Arena Scratch gear is active");
+            PlayGuiSound(mySetUi, kRvaStrSndCancel);
+            g_origEquipMySetRegPrompt(ctxPtr, param2, 1);
+            return;
+        }
+    }
+    g_origEquipMySetRegPrompt(ctxPtr, param2, action);
+}
+
+void __fastcall Detour_EquipMySetRegister(void* mySetUi, std::uint8_t includeLayered) {
+    DetourActiveGuard guard;
+    if (HasActiveOrCachedScratchLoadoutSlots(reinterpret_cast<std::uintptr_t>(mySetUi))) {
+        Logf("[SCRATCH] Blocked registering temporary Arena Scratch indices (0x9C4..) into saved Equipment Loadout");
+        return;
+    }
+    g_origEquipMySetRegister(mySetUi, includeLayered);
+}
+
+void __fastcall Detour_SaveEquipWeapon(void* save, std::uint32_t boxIdx) {
+    DetourActiveGuard guard;
+    const std::uintptr_t saveAddr = reinterpret_cast<std::uintptr_t>(save);
+    bool exitedScratch = false;
+    if (boxIdx < kEquipBoxCount) {
+        exitedScratch = ExitScratchSaveOnlyMainThread(saveAddr, "cUserData::equipWeapon");
+    }
+    g_origSaveEquipWeapon(save, boxIdx);
+    if (exitedScratch) {
+        t_inNativeScratchExit = true;
+        ReloadMainPlayerAfterScratchExit(g_base, saveAddr, GetMainPlayer(g_base), true);
+        t_inNativeScratchExit = false;
+    }
+}
+
+void __fastcall Detour_SaveEquipArmorCharm(void* save, std::int32_t kind, std::uint32_t boxIdx) {
+    DetourActiveGuard guard;
+    const std::uintptr_t saveAddr = reinterpret_cast<std::uintptr_t>(save);
+    bool exitedScratch = false;
+    if (boxIdx == 0xFFFFFFFFu || boxIdx < kEquipBoxCount) {
+        exitedScratch = ExitScratchSaveOnlyMainThread(saveAddr, "cUserData::equipArmorOrCharm");
+    }
+    g_origSaveEquipArmorCharm(save, kind, boxIdx);
+    if (exitedScratch) {
+        t_inNativeScratchExit = true;
+        ReloadMainPlayerAfterScratchExit(g_base, saveAddr, GetMainPlayer(g_base), true);
+        t_inNativeScratchExit = false;
+    }
+}
+
+void __fastcall Detour_SaveEquipFullSet(void* save, std::uint32_t fullSetId) {
+    DetourActiveGuard guard;
+    const std::uintptr_t saveAddr = reinterpret_cast<std::uintptr_t>(save);
+    const bool exitedScratch = ExitScratchSaveOnlyMainThread(saveAddr, "cUserData::equipFullArmorSet");
+    g_origSaveEquipFullSet(save, fullSetId);
+    if (exitedScratch) {
+        t_inNativeScratchExit = true;
+        ReloadMainPlayerAfterScratchExit(g_base, saveAddr, GetMainPlayer(g_base), true);
+        t_inNativeScratchExit = false;
+    }
 }
 
 // ============================================================================
@@ -1897,9 +2268,64 @@ bool InitializeSessionRuntime(std::uintptr_t exeBase) {
                                reinterpret_cast<void*>(&Detour_BackupPreQuestItems),
                                reinterpret_cast<void**>(&g_origBackupPreQuestItems));
 
+    ok &= InstallChainSafeHook(g_arena, g_hkEquipBoxSetCategory, "uGUIEquipBox::setCategory",
+                               exeBase + kRvaHkEquipBoxSetCategory, kProlEquipBoxSetCategory, sizeof(kProlEquipBoxSetCategory), 5U,
+                               reinterpret_cast<void*>(&Detour_EquipBoxSetCategory),
+                               reinterpret_cast<void**>(&g_origEquipBoxSetCategory));
+
+    ok &= InstallCallSiteHook(g_arena, g_hkEquipBoxGetEqSlot, "equipBox->getEquippedSlot",
+                              exeBase + kRvaHkEquipBoxGetEqSlot, kCallEquipBoxGetEqSlot,
+                              reinterpret_cast<void*>(&Detour_EquipBoxGetEquippedSlot),
+                              reinterpret_cast<void**>(&g_origEquipBoxGetEqSlot));
+
+    ok &= InstallChainSafeHook(g_arena, g_hkEquipBoxOnPick, "uGUIEquipBox::onPickEquip",
+                               exeBase + kRvaHkEquipBoxOnPick, kProlEquipBoxOnPick, sizeof(kProlEquipBoxOnPick), 5U,
+                               reinterpret_cast<void*>(&Detour_EquipBoxOnPick),
+                               reinterpret_cast<void**>(&g_origEquipBoxOnPick));
+
+    ok &= InstallChainSafeHook(g_arena, g_hkEquipMySetApply, "uGUIEquipMySet::applySet",
+                               exeBase + kRvaHkEquipMySetApply, kProlEquipMySetApply, sizeof(kProlEquipMySetApply), 9U,
+                               reinterpret_cast<void*>(&Detour_EquipMySetApply),
+                               reinterpret_cast<void**>(&g_origEquipMySetApply));
+
+    ok &= InstallChainSafeHook(g_arena, g_hkEquipMySetRegister, "uGUIEquipMySet::registerSet",
+                               exeBase + kRvaHkEquipMySetRegister, kProlEquipMySetRegister, sizeof(kProlEquipMySetRegister), 9U,
+                               reinterpret_cast<void*>(&Detour_EquipMySetRegister),
+                               reinterpret_cast<void**>(&g_origEquipMySetRegister));
+
+    ok &= InstallChainSafeHook(g_arena, g_hkSaveEquipWeapon, "cUserData::equipWeapon",
+                               exeBase + kRvaHkSaveEquipWeapon, kProlSaveEquipWeapon, sizeof(kProlSaveEquipWeapon), 5U,
+                               reinterpret_cast<void*>(&Detour_SaveEquipWeapon),
+                               reinterpret_cast<void**>(&g_origSaveEquipWeapon));
+
+    ok &= InstallChainSafeHook(g_arena, g_hkSaveEquipArmorCharm, "cUserData::equipArmorCharm",
+                               exeBase + kRvaHkSaveEquipArmorCharm, kProlSaveEquipArmorCharm, sizeof(kProlSaveEquipArmorCharm), 5U,
+                               reinterpret_cast<void*>(&Detour_SaveEquipArmorCharm),
+                               reinterpret_cast<void**>(&g_origSaveEquipArmorCharm));
+
+    ok &= InstallChainSafeHook(g_arena, g_hkSaveEquipFullSet, "cUserData::equipFullSet",
+                               exeBase + kRvaHkSaveEquipFullSet, kProlSaveEquipFullSet, sizeof(kProlSaveEquipFullSet), 5U,
+                               reinterpret_cast<void*>(&Detour_SaveEquipFullSet),
+                               reinterpret_cast<void**>(&g_origSaveEquipFullSet));
+
+    ok &= InstallChainSafeHook(g_arena, g_hkEquipBoxRefreshBadges, "uGUIEquipBox::refreshBadges",
+                               exeBase + kRvaHkEquipBoxRefreshBadges, kProlEquipBoxRefreshBadges, sizeof(kProlEquipBoxRefreshBadges), 8U,
+                               reinterpret_cast<void*>(&Detour_EquipBoxRefreshBadges),
+                               reinterpret_cast<void**>(&g_origEquipBoxRefreshBadges));
+
+    ok &= InstallCallSiteHook(g_arena, g_hkEquipBoxBadgeIsEq, "refreshBadges->isEquipped",
+                              exeBase + kRvaHkEquipBoxBadgeIsEq, kCallEquipBoxBadgeIsEq,
+                              reinterpret_cast<void*>(&Detour_EquipBoxBadgeIsEquipped),
+                              reinterpret_cast<void**>(&g_origEquipBoxBadgeIsEq));
+
+    ok &= InstallChainSafeHook(g_arena, g_hkEquipMySetRegPrompt, "uGUIEquipMySet::regPrompt",
+                               exeBase + kRvaHkEquipMySetRegPrompt, kProlEquipMySetRegPrompt, sizeof(kProlEquipMySetRegPrompt), 5U,
+                               reinterpret_cast<void*>(&Detour_EquipMySetRegPrompt),
+                               reinterpret_cast<void**>(&g_origEquipMySetRegPrompt));
+
     g_hooksReady.store(ok, std::memory_order_release);
     RefreshCachedStatusMainThread();
-    Logf("[INIT] 24 hooks status: %s", ok ? "ALL OK" : "PARTIAL FAILURE");
+    Logf("[INIT] 35 hooks status: %s", ok ? "ALL OK" : "PARTIAL FAILURE");
     return ok;
 }
 
@@ -1914,6 +2340,9 @@ void ShutdownSessionRuntime() {
         &g_hkArenaMemberList, &g_hkArenaSetHeader, &g_hkAllocPreviewSlot, &g_hkSpawnPreview,
         &g_hkGetExistingPlayer, &g_hkFreePreviewSlot, &g_hkIsPreviewReady, &g_hkRestoreArenaEquip,
         &g_hkEnemyTargetFilter, &g_hkGetMemberIndex, &g_hkRestorePreQuestItems, &g_hkBackupPreQuestItems,
+        &g_hkEquipBoxSetCategory, &g_hkEquipBoxGetEqSlot, &g_hkEquipBoxOnPick,
+        &g_hkEquipMySetApply, &g_hkEquipMySetRegister, &g_hkSaveEquipWeapon, &g_hkSaveEquipArmorCharm,
+        &g_hkSaveEquipFullSet, &g_hkEquipBoxRefreshBadges, &g_hkEquipBoxBadgeIsEq, &g_hkEquipMySetRegPrompt,
     };
     bool allRestored = true;
     for (InlineHook* h : allHooks) {

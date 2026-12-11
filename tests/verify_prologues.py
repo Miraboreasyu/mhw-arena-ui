@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline verification: check all 24 hook RVAs & expected byte arrays in engine_1523.h against text_1523.bin."""
+"""Offline verification: check all 35 hook RVAs & expected byte arrays in engine_1523.h against text_1523.bin."""
 import os
 import re
 import sys
@@ -51,6 +51,17 @@ pairs = [
     ("kRvaHkGetMemberIndex",      "kProlGetMemberIndex"),
     ("kRvaHkRestorePreQuestItems","kProlRestorePreQuestItems"),
     ("kRvaHkBackupPreQuestItems", "kProlBackupPreQuestItems"),
+    ("kRvaHkEquipBoxSetCategory", "kProlEquipBoxSetCategory"),
+    ("kRvaHkEquipBoxGetEqSlot",   "kCallEquipBoxGetEqSlot"),
+    ("kRvaHkEquipBoxOnPick",      "kProlEquipBoxOnPick"),
+    ("kRvaHkEquipMySetApply",     "kProlEquipMySetApply"),
+    ("kRvaHkEquipMySetRegister",  "kProlEquipMySetRegister"),
+    ("kRvaHkSaveEquipWeapon",     "kProlSaveEquipWeapon"),
+    ("kRvaHkSaveEquipArmorCharm", "kProlSaveEquipArmorCharm"),
+    ("kRvaHkSaveEquipFullSet",    "kProlSaveEquipFullSet"),
+    ("kRvaHkEquipBoxRefreshBadges","kProlEquipBoxRefreshBadges"),
+    ("kRvaHkEquipBoxBadgeIsEq",   "kCallEquipBoxBadgeIsEq"),
+    ("kRvaHkEquipMySetRegPrompt", "kProlEquipMySetRegPrompt"),
 ]
 
 with open(TEXT_BIN, "rb") as f:
@@ -74,9 +85,13 @@ for rva_name, exp_name in pairs:
 print(f"\nVerified {len(pairs)} hook sites: {'ALL PASS' if ok else 'FAILED'}")
 
 gate_checks = [
-    ("kRvaFnGuiIsSkillInfoOpen", 0x1ADFBD0, bytes.fromhex("48 8B 89 10 42 01 00 48 85 C9 74 12")),
-    ("kRvaFnGuiIsSideBarInput",  0x1ADFE60, bytes.fromhex("48 8B 81 10 42 01 00 48 85 C0 74 0E")),
-    ("kRvaFnItemIdToJewelId",    0x1897830, bytes.fromhex("48 89 5C 24 08 48 89 74 24 10 57 48")),
+    ("kRvaFnGuiIsSkillInfoOpen",    0x1ADFBD0, bytes.fromhex("48 8B 89 10 42 01 00 48 85 C9 74 12")),
+    ("kRvaFnGuiIsSideBarInput",     0x1ADFE60, bytes.fromhex("48 8B 81 10 42 01 00 48 85 C0 74 0E")),
+    ("kRvaFnItemIdToJewelId",       0x1897830, bytes.fromhex("48 89 5C 24 08 48 89 74 24 10 57 48")),
+    ("kRvaFnEquipBoxGetFromIdx",    0x1DE56A0, bytes.fromhex("40 53 48 83 EC 20 8B 81 78 29 00 00")),
+    ("kRvaFnEquipBoxSetCurHeader",  0x1DEA9F0, bytes.fromhex("4C 8B DC 53 55 56 48 81 EC A0 00 00")),
+    ("kRvaFnEquipBoxRefreshBadges", 0x1DEA2A0, bytes.fromhex("40 53 41 55 48 83 EC 38 4C 8B 89 50")),
+    ("kRvaFnGuiRequestSound",       0x1AE47E0, bytes.fromhex("48 89 5C 24 08 48 89 6C 24 10 48 89")),
 ]
 all_rvas = dict(re.findall(r"constexpr\s+std::uintptr_t\s+(kRva\w+)\s*=\s*0x([0-9A-Fa-f]+)U;", src))
 all_rvas = {k: int(v, 16) for k, v in all_rvas.items()}

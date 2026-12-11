@@ -108,6 +108,9 @@ struct ResolvedSet {
 
 struct PreArenaSnapshot {
     bool              valid = false;
+    bool              pouchReplaced = false;
+    bool              barReplaced = false;
+    bool              radialReplaced = false;
     std::int32_t      layeredIds[6] = {-1, -1, -1, -1, -1, -1};
     std::uint32_t     itemBarRaw[40] = {};
     std::uint32_t     itemBarTokens[40] = {};
@@ -187,6 +190,15 @@ bool           CommitEquipmentLoadout(std::uintptr_t exeBase, std::uintptr_t sav
 bool           ApplyScratchEquip(std::uintptr_t exeBase, std::uintptr_t save, std::uintptr_t mainPl,
                                  const ResolvedSet& set, bool applyLayered, bool keepPouch,
                                  bool preserveMantleCd, PreArenaSnapshot& scratchBackup);
+
+bool           RestoreScratchSaveStateOnly(std::uintptr_t exeBase, std::uintptr_t save,
+                                           const PreArenaSnapshot& scratchBackup, bool hadOverrides);
+
+void           ReloadMainPlayerAfterScratchExit(std::uintptr_t exeBase, std::uintptr_t save,
+                                                std::uintptr_t mainPl, bool preserveMantleCd = true);
+
+void           SyncLivePouchToArenaBackupIfUnreplaced(std::uintptr_t save,
+                                                      const PreArenaSnapshot& scratchBackup);
 
 bool           RestoreScratchEquip(std::uintptr_t exeBase, std::uintptr_t save, std::uintptr_t mainPl,
                                    const PreArenaSnapshot& scratchBackup, bool hadOverrides);

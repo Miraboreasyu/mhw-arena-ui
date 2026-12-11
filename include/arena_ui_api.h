@@ -33,7 +33,7 @@ extern "C" {
 
 #define ARENA_UI_MAGIC         0x49555241U /* 'ARUI' */
 #define ARENA_UI_API_VERSION   1U
-#define ARENA_UI_RUNTIME_BUILD 8U
+#define ARENA_UI_RUNTIME_BUILD 10U
 #define ARENA_UI_DLL_NAME_A    "arena_ui.dll"
 #define ARENA_UI_DLL_NAME_W    L"arena_ui.dll"
 #define ARENA_UI_EXPORT_NAME   "ArenaUi_GetApi"

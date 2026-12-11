@@ -40,7 +40,7 @@ const ArenaUiApi* GetArenaUi(void) {
 ```
 
 - `ArenaUi_ValidateApi(api)` 会校验魔数 `0x49555241 ('ARUI')`、`abiVersion == 1`、`structSize >= sizeof(ArenaUiApi)` 及全部函数指针非空。
-- `api->runtimeBuild` 当前为 **`8`**（向下二进制兼容早期 Build 1–7 仅包含旧版 `ArenaUiSetDesc`/`ArenaUiApi` 前缀的调用方）。
+- `api->runtimeBuild` 当前为 **`10`**（ABI v1 大小 `280` 字节不变，向下二进制兼容早期 Build 1–9 仅包含旧版 `ArenaUiSetDesc`/`ArenaUiApi` 前缀的调用方）。
 - 所有静态 `.dat` 目录（武器、防具、护石、猎虫、衣装、装饰品、技能、道具、调和、幻化、饰物、武器幻化等）在首次访问时**懒加载缓存至内存**，后续查询、`Get*Info` 单条查表、校验与合成均在 **< 1ms** 内完成；同时 `OpenSession()` 保持宽松策略，允许自由传入创意/非严格合法配置，由调用方按需选调 `ValidateCustomEquip`/`ValidateCustomItems`。
 
 ---
@@ -432,7 +432,7 @@ void OpenSynthesizedHbgExample(const ArenaUiApi* api) {
 
 仓库内随附本项目的 MHW:I 15.23 逆向研究与实现文档，便于二次开发或排查底层机制：
 
-- **[docs/architecture.md](docs/architecture.md)**：`arena_ui.dll`（Build 8）最终落地架构、24 条 Hook 职责、`cUserData`/`cAcEquip` 内存偏移、任务内 `cpEmSightCheck` 崩溃根因与双层隔离、重置任务持久化、内存缓存目录引擎与离线 15.23 ID 字典提取说明。
+- **[docs/architecture.md](docs/architecture.md)**：`arena_ui.dll`（Build 10）最终落地架构、35 条 Hook 职责、`cUserData`/`cAcEquip` 内存偏移、任务内 `cpEmSightCheck` 崩溃根因与双层隔离、Scratch 态与原版装备箱/登录组合菜单状态机桥接、重置任务持久化、内存缓存目录引擎与离线 15.23 ID 字典提取说明。
 - **[docs/design-proposal.md](docs/design-proposal.md)**：独立调用 `uGUIArenaCounter` 的早期架构提案与 15.23 实证基石（`sMhGUI` Group 1 全场景常驻、3D 摄影棚零几何依赖、`0x101..0x105` 预览槽位隔离与双模换装设计）。
 - **[docs/arena-equip-reverse-engineering.md](docs/arena-equip-reverse-engineering.md)**：斗技大会启动管线、`rAcEquip`/`cAcEquip`/`cUserData`/`cEquipWork`/`cPlayerCreateInfo` 全量字段偏移、外观/染色/觉醒/轮盘注入与分页焦点门控逆向报告。
 - **[docs/equip-application-flow.md](docs/equip-application-flow.md)**：玩家与随从猫底层装备应用链路（`uPlayer::changeWeapon`、`cPlayerReloadManager::handleReload`、`cEquipWork` 与 `uGUIEquipBox::onPickEquipment`）。
@@ -447,7 +447,7 @@ void OpenSynthesizedHbgExample(const ArenaUiApi* api) {
 ├── LICENSE                           # MIT License
 ├── README.md
 ├── docs/
-│   ├── architecture.md                   # arena_ui.dll Build 8 完整架构、24 Hook 与逆向原理
+│   ├── architecture.md                   # arena_ui.dll Build 10 完整架构、35 Hook 与逆向原理
 │   ├── design-proposal.md                # 独立 uGUIArenaCounter 原地换装设计提案与可行性实证
 │   ├── arena-equip-reverse-engineering.md # rAcEquip/cUserData/cEquipWork 全量偏移与分页注入逆向
 │   ├── equip-application-flow.md         # 玩家/随从猫底层装备与武器切换链路

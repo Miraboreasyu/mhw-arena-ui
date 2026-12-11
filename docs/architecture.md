@@ -1,6 +1,6 @@
 # `arena_ui.dll` 独立原地换装与斗技选装界面引擎技术原理（MHW:I 15.23）
 
-> 本文档整理了`arena_ui.dll`（ABI v1，Runtime Build 8）的逆向依据、引擎状态机接管机制、预览隔离、任务中换装管线与任务重置持久化原理。所有 RVA 均对应 Monster Hunter World: Iceborne **15.23**（Steam Build `15539686`，`ImageBase = 0x140000000`）。
+> 本文档整理了`arena_ui.dll`（ABI v1，Runtime Build 10）的逆向依据、引擎状态机接管机制、预览隔离、任务中换装管线、Scratch 态与原生装备箱/装备登录菜单隔离桥接，以及任务重置持久化原理。所有 RVA 均对应 Monster Hunter World: Iceborne **15.23**（Steam Build `15539686`，`ImageBase = 0x140000000`）。
 
 ---
 
@@ -17,7 +17,7 @@
 
 ---
 
-## 2. 24 个核心 Hook 清单与职责
+## 2. 35 个核心 Hook 清单与职责
 
 所有 Hook 均经 `HookArena`（在主程序 `±2GB` 地址窗口内申请近跳跳板区）及链式安全补丁引擎（`InstallChainSafeHook` / `InstallCallSiteHook`）安装，并经过 `tests/verify_prologues.py` 针对解壳 `.text` 校验通过：
 
@@ -47,6 +47,17 @@
 | 22 | `sPlayer::getMemberIndex` | `0x1B41760` | 10B | 对 `0x101..0x105` 除摄影棚站姿初始化点外统一返回 `-1` |
 | 23 | `sQuest::restorePreQuestItems` | `0x1B5B470` | 7B | 任务重置恢复战前道具/道具栏后，先退还消耗，再重新应用 `Commit` 绑定的道具套装/自定义道具 |
 | 24 | `sQuest::backupPreQuestItems` | `0x1B6CE80` | 5B | 进新任务重新备份时清除上一任务的重置持久化状态 |
+| 25 | `uGUIEquipBox::setCategory` | `0x1DE1D20` | 5B | Scratch 态打开原生装备箱（`category < 9` 含武器/防具/护石/特殊装备）时刷新顶部「目前装备」卡片为当前临时件，同时保持列表光标在首格 |
+| 26 | `equipBox->getEquippedSlot` | `0x1DE1E64` | 5B (`E8`) | 将 Scratch 临时槽号 `>= 0x9C4`（`2500..2509`）钳制为 `-1`，阻断 `FUN_141de1d20` 在 `0..0x9C3` 查找失败后于 `0x141DE1ED4` 空解引用 `[NULL + 8]` |
+| 27 | `uGUIEquipBox::onPickEquip` | `0x1DDEF80` | 5B | 更换装备模式（`mMode == 1`）选中真箱子装备时自动退出 Scratch、防止槽号碰撞误脱装，并将未穿戴整套防具（`amDat + 0x13 == 1`）推迟到确认弹窗后再退出 Scratch |
+| 28 | `uGUIEquipMySet::applySet` | `0x1E032B0` | 9B | 套用原生「装备个人组合」前先还原 Scratch 存档快照，原函数写完后再统一重载猎人并守恒任务内衣装冷却 |
+| 29 | `uGUIEquipMySet::registerSet` | `0x1E044B0` | 9B | 数据层硬守卫：Scratch 生效期间拒绝将 `0x9C4..` 临时槽号写入存档个人组合 `save->mEquipLoadouts` |
+| 30 | `cUserData::equipWeapon` | `0x1367FA0` | 5B | 兜底接管加工屋「立即装备」（`0x1DF4F50`）、武器饰物界面（`0x050F1D0`）与鉴定结算换武：先退 Scratch 存档、调 `orig` 写新武器、最后重载 `mainPl` |
+| 31 | `cUserData::equipArmorCharm` | `0x1D6CD40` | 5B | 兜底接管加工屋防具/护石生产强化后「立即装备」（`0x1DCD570`）：严格保证退 Scratch 在 `orig` 写 `save + 0xA8` 之前执行 |
+| 32 | `cUserData::equipFullSet` | `0x16B66A0` | 5B | 整套防具弹窗点击「是」（`0x1DDCB30` / `0x1DD52B0`）时执行延迟 Scratch 退出与模型重载；点击「否」取消则保留 Scratch 状态 |
+| 33 | `uGUIEquipBox::refreshBadges` | `0x1DEA2A0` | 8B | 标记 `uGUIEquipBox` 更换装备模式（`mMode == 1`）页内角标刷新作用域 |
+| 34 | `refreshBadges->isEquipped` | `0x1DEA3A7` | 5B (`E8`) | Scratch 生效且处于 `mMode == 1` 时对 `0..0x9C3` 返回未穿戴（`0`），消除旧真装备残留假 `"E"` 标记，同时保留出售模式（`mMode == 2`）防误卖保护 |
+| 35 | `uGUIEquipMySet::regPrompt` | `0x1DFCF60` | 5B | Scratch 期间在个人组合登录覆盖弹窗确认（`action = 1`）处播放取消音效并关闭弹窗，避免底层拦截后仍弹出误导性「已登录！」提示 |
 
 ---
 
@@ -178,3 +189,24 @@ Build 8 新增逆向目录 RVA 与入口：
    - 修正 `SynthesizeRandomLegalItems` 中砥石物品 ID 错填为 `0x1A6U`（惨爪龙的牙 `Odogaron Fang`）的问题，更正为真值 **`0x072U`**（`Whetstone / 砥石`）。
    - 修正 `EnsureWeaponsCacheLocked` 读 `rShellTable` 弹药槽循环上限为 **`37U`**（仅前 37 字节对应 `.rdata 0x33D8340` 有效装填表；后续字节为通常弹 1–3/贯通 1 后坐力参数）。
    - 修正 `kBowCoatingItemIds` 与 `bowCoatingMask` 注释次序为 `(Close, Power, Para, Poison, Sleep, Blast)`，与 `FUN_1419801F0` 一一对齐。
+
+---
+
+## 10. Build 9–10：Scratch 态与原版装备箱 / 个人组合 / 加工屋状态机无缝桥接
+
+### 10.1 `uGUIEquipBox` 打开即闪退根因（`0x141DE1ED4` 空指针读取 `[RAX + 8]`）
+1. 原版斗技大会任务期间禁止打开装备箱，因此 `uGUIEquipBox` 的分类筛选与光标定位函数 `FUN_141DE1D20` 默认玩家当前装备槽号一定落在常规装备箱 `0..2499`（`0..0x9C3`）内。
+2. 当 `Scratch` 模式生效时（`save + 0x2691A0 == 1`），`FUN_141354930(save, category)` 检测到斗技标志后会直接返回 Scratch 专属槽号 `0x9C4 + category`（`2500..2506`）。
+3. `FUN_141DE1D20` 仅检查返回值 `!= -1`，随后只在 `0..0x9C3` 的分页视图指针表 `this + 0x35B0` 中线性搜索等于 `0x9C4 + category` 的格子；2500 次循环全部落空后 `cEquipView*` 保持 `NULL`，紧接着在 `0x141DE1ED4` 无判空执行 `mov ecx, [rax + 8]` 必崩（与该装备是否解锁或存在于当前存档完全无关）。
+
+### 10.2 零闪退 UI 呈现与多入口退出状态一致性（Hooks #25–#35）
+1. **光标隔离 + 顶部「目前装备」真实展示（`#25` + `#26`）**：
+   - 在 `0x1DE1E64`（`E8 -> FUN_141354930`）将返回值 `>= 0x9C4` 钳制为 `-1`，彻底切断空解引用路径并将光标安全停在首格；
+   - 在 `FUN_141DE1D20` 返回后，对 `category < 9`（武器、5 防具、护石及 2 特殊装备槽，含存档未解锁的临时衣装）定位 `save + 0x9DCC8 + category * 0x98` 调 `FUN_141DEA9F0` 刷新顶部装备详情卡。
+2. **角标语义隔离（`#33` + `#34`）**：
+   - `FUN_14135C030(save, boxSlot)` 始终读真存档 `save + 0xA8`；仅在 `mMode == 1`（更换装备）下对 `0..0x9C3` 屏蔽 `"E"` 角标避免误导，而在 `mMode == 2`（出售装备）保持原返回值防止玩家误卖原配装。
+3. **无损自动退出 Scratch 与状态守恒（`#27`–`#32`, `#35`）**：
+   - 拆分 `RestoreScratchSaveStateOnly(keepPouch=true)` 与 `ReloadMainPlayerAfterScratchExit`，保证所有退出入口（装备箱换装、整套防具确认弹窗 `0x16B66A0`、装备个人组合套用 `0x1E032B0`、加工屋/饰物兜底 `0x1367FA0` / `0x1D6CD40` 以及第二次打开 `Arena UI` 切 `CommitLoadout`）均**先还原真存档快照、再写入新装备索引、最后单次重载模型并守恒任务内衣装 20 槽冷却**；
+   - `PreArenaSnapshot` 独立追踪 `pouchReplaced / barReplaced / radialReplaced`：若 Scratch 会话未改动玩家道具袋，退出 Scratch 时自动把期间实时消耗/拾取同步回斗技备份区，杜绝恢复旧快照导致任务内物品回档；
+   - 在 `uGUIEquipMySet::regPrompt`（`0x1DFCF60`）与 `registerSet`（`0x1E044B0`）实施 UI 弹窗取消 + 数据层双保险，彻底杜绝 `0x9C4..` 临时槽号污染存档个人组合；
+   - `HookEngine::RemoveHook` 支持对已被后加载 Mod 二次链式 Hook 的 `0xE8` CallSite 原地将 `relay` 改写为直跳 `trampoline`，消除卸载悬垂跳板风险。

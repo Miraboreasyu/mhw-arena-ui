@@ -641,7 +641,7 @@ bool RemoveHook(InlineHook& h) {
         return false;
     }
 
-    if (h.relay && h.trampoline && h.orig[0] != 0xE8U) {
+    if (h.relay && h.trampoline) {
         std::uint8_t passthrough[14] = {};
         EmitAbsJmp(passthrough, reinterpret_cast<std::uintptr_t>(h.trampoline));
         if (WriteExecMemChecked(reinterpret_cast<std::uintptr_t>(h.relay), nullptr, passthrough, 14U) ==
